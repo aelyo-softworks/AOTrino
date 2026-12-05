@@ -23,7 +23,7 @@ Or add it to a plain WinExe project:
 
 ```xml
 <PropertyGroup>
-  <TargetFramework>net11.0-windows10.0.19041.0</TargetFramework>
+  <TargetFramework>net11.0-windows10.0.26100.0</TargetFramework>
   <OutputType>WinExe</OutputType>
   <PublishAot>true</PublishAot>
   <!-- everything under WebRoot\dist is embedded in the exe and extracted at startup -->

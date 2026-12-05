@@ -33,9 +33,9 @@
   "devDependencies": {
     "@aotrino/client": "*",
     "@aotrino/react": "*",
-    "@fluentui/react-components": "^9.75.2",
-    "@fluentui/react-icons": "^2.0.345",
-    "@types/react": "^19.3.0",
+    "@fluentui/react-components": "^9.75.3",
+    "@fluentui/react-icons": "^2.0.347",
+    "@types/react": "^19.3.3",
     "react": "^19.3.1",
     "typescript": "~7.0.2"
   }
