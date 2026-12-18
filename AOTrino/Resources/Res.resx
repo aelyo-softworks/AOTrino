@@ -62,6 +62,12 @@
     <value>Microsoft Edge WebView2 Runtime is required but is not installed.</value>
     <comment>Shown (title + main instruction) when the WebView2 runtime is missing at startup.</comment>
   </data>
+  <data name="ProcessFailedMessage" xml:space="preserve">
+    <value>It stopped again right after being reloaded. Close this window, then start the application again.</value>
+  </data>
+  <data name="ProcessFailedTitle" xml:space="preserve">
+    <value>This window stopped working.</value>
+  </data>
   <data name="WebView2Link" xml:space="preserve">
     <value>Please install it from &lt;a href="{0}"&gt;{0}&lt;/a&gt;, then start the application again.</value>
     <comment>Task dialog content; {0} is the WebView2 download URL, rendered as a hyperlink.</comment>

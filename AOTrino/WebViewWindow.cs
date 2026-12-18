@@ -25,6 +25,11 @@ public abstract partial class WebViewWindow : D3D11SwapChainWindow
     private CoreWebView2Events? _webViewEvents;
     private CoreWebView2ControllerEvents? _controllerEvents;
     private bool _navigationErrorShown;
+    private readonly long _startTimestamp = Stopwatch.GetTimestamp();
+    private long _lastProcessRecoveryTimestamp;
+    private bool _fullScreen;
+    private WINDOW_STYLE _fullScreenRestoreStyle;
+    private WINDOWPLACEMENT _fullScreenRestorePlacement;
     private FileDropTarget? _dropTarget;
     // keep them alive for the window's lifetime.
     private readonly List<DispatchObject> _hostObjects = [];
@@ -118,6 +123,13 @@ public abstract partial class WebViewWindow : D3D11SwapChainWindow
     protected override bool NeedsSwapChain => false;
     protected virtual bool ForcesGarbageCollectionOnF11 => _forcesGarbageCollectionOnF11;
 
+    // true keeps the Windows caption and borders, for a page that draws no caption of its own, a hosted web site for instance.
+    // it is read while the window is being created, so an override cannot depend on anything the derived constructor sets.
+    protected virtual bool HasSystemFrame => false;
+
+    // a process that fails again this soon after a recovery is not going to be cured by another one.
+    protected virtual TimeSpan ProcessRecoveryLoopWindow => TimeSpan.FromSeconds(30);
+
     protected ComObject<ICoreWebView2_17>? WebView => _webView;
     protected ComObject<ICoreWebView2Environment12>? Environment => _environment;
     protected ICoreWebView2Controller? BaseController => _baseController;
@@ -165,7 +177,18 @@ public abstract partial class WebViewWindow : D3D11SwapChainWindow
     }
 
     public HMONITOR MonitorHandle { get; private set; }
-    public bool IsFullScreen => GetFullScreenBounds() == WindowRect;
+    public bool IsFullScreen => _fullScreen || GetFullScreenBounds() == WindowRect;
+
+    // F11 and Alt+Enter switch the window to full screen and back. Off by default, F11 then keeps its diagnostic role.
+    public virtual bool AreFullScreenShortcutsEnabled { get; set; }
+
+    // the window follows a page that enters or leaves full screen through the Fullscreen API, a video or a game.
+    // Off by default, the page then only fills the window.
+    public virtual bool FollowsPageFullScreen { get; set; }
+
+    // a renderer that dies gets its page reloaded, and a browser process that dies gets the application restarted.
+    // Off leaves the window as WebView2 leaves it, blank.
+    public virtual bool RecoversFromProcessFailure { get; set; } = true;
     public virtual bool CanChangeCursor { get; set; } = true;
     public virtual bool SendDoubleClicks { get; set; } // WebView2 doesn't seem to care (chrome uses UP & DOWN events by itself).
 
@@ -288,6 +311,92 @@ public abstract partial class WebViewWindow : D3D11SwapChainWindow
                 }
             }
         };
+
+        _webViewEvents.ContainsFullScreenElementChanged += (sender, args) =>
+        {
+            if (FollowsPageFullScreen)
+            {
+                SetFullScreen(_webView?.ContainsFullScreenElement == true);
+            }
+        };
+
+        _webViewEvents.ProcessFailed += (sender, args) => OnProcessFailed(args.ProcessFailedKind);
+    }
+
+    protected virtual void OnProcessFailed(COREWEBVIEW2_PROCESS_FAILED_KIND kind)
+    {
+        if (!RecoversFromProcessFailure)
+            return;
+
+        switch (kind)
+        {
+            case COREWEBVIEW2_PROCESS_FAILED_KIND.COREWEBVIEW2_PROCESS_FAILED_KIND_RENDER_PROCESS_EXITED:
+                var now = Stopwatch.GetTimestamp();
+                var looping = _lastProcessRecoveryTimestamp != 0 && Stopwatch.GetElapsedTime(_lastProcessRecoveryTimestamp, now) < ProcessRecoveryLoopWindow;
+                _lastProcessRecoveryTimestamp = now;
+                if (looping)
+                {
+                    NavigateToString(GetProcessFailedPage(kind));
+                }
+                else
+                {
+                    ReloadAfterProcessFailure();
+                }
+                break;
+
+            case COREWEBVIEW2_PROCESS_FAILED_KIND.COREWEBVIEW2_PROCESS_FAILED_KIND_BROWSER_PROCESS_EXITED:
+                // the WebView cannot be revived once its browser process is gone, only a new instance of the app gets a new one.
+                if (Stopwatch.GetElapsedTime(_startTimestamp) >= ProcessRecoveryLoopWindow)
+                {
+                    RestartApplication();
+                }
+
+                Close();
+                break;
+        }
+    }
+
+    // override to go somewhere else than the page that was showing, back to a start page for instance.
+    protected virtual void ReloadAfterProcessFailure() => _webView?.Object.Reload();
+
+    // starts a new instance with no argument, what the first one was asked to open is not asked again.
+    // override to release what a second instance would find taken, a single instance lock for instance, before calling the base.
+    protected virtual void RestartApplication()
+    {
+        var path = System.Environment.ProcessPath;
+        if (path == null)
+            return;
+
+        try
+        {
+            Process.Start(new ProcessStartInfo { FileName = path, UseShellExecute = false })?.Dispose();
+        }
+        catch (Exception ex)
+        {
+            AOTrinoApplication.Current?.TraceWarning($"The application could not be restarted: {ex.Message}");
+        }
+    }
+
+    // shown when the renderer fails again right after a recovery. override to word it differently, or to return a page of your own.
+    protected virtual string GetProcessFailedPage(COREWEBVIEW2_PROCESS_FAILED_KIND kind)
+    {
+        var url = _webView?.Source;
+        return EmbeddedResource.Load("NavigationError.html")
+            .Replace("{title}", Escape(Res.ProcessFailedTitle))
+            .Replace("{message}", Escape(Res.ProcessFailedMessage))
+            .Replace("{url}", Escape(string.IsNullOrEmpty(url) ? "(none)" : url))
+            .Replace("{status}", Escape(kind.ToString()))
+            .Replace("{hint}", string.Empty)
+            .Replace("{app}", Escape(GetErrorPageFooter()));
+    }
+
+    // the entry assembly, not the application's own type, which is AOTrinoApplication itself
+    // for the many apps that never subclass it, and would leave this saying AOTrino twice.
+    private static string GetErrorPageFooter()
+    {
+        var version = typeof(WebViewWindow).Assembly.GetName().Version;
+        var name = Assembly.GetEntryAssembly()?.GetName().Name;
+        return string.IsNullOrEmpty(name) ? $"AOTrino {version}" : $"{name}, AOTrino {version}";
     }
 
     // keys pressed while the WebView has focus.
@@ -377,6 +486,46 @@ public abstract partial class WebViewWindow : D3D11SwapChainWindow
         var bounds = monitor.Bounds;
         bounds = bounds.Inflate(1, 1, 1, 1); // work around a weird 1px gap that would otherwise appear on the right and bottom edges, probably due to some rounding issue in the DWM when using the exact monitor size.
         return bounds;
+    }
+
+    // covers the monitor with the client area and no frame, or puts the window back as it was, maximized included.
+    public virtual void SetFullScreen(bool fullScreen)
+    {
+        if (fullScreen == _fullScreen)
+            return;
+
+        if (fullScreen)
+        {
+            var monitor = GetMonitor(MONITOR_FROM_FLAGS.MONITOR_DEFAULTTONEAREST);
+            if (monitor == null)
+                return;
+
+            _fullScreenRestorePlacement.length = (uint)Marshal.SizeOf<WINDOWPLACEMENT>();
+            if (!DirectNFunctions.GetWindowPlacement(Handle, ref _fullScreenRestorePlacement))
+                return;
+
+            _fullScreenRestoreStyle = Style & WINDOW_STYLE.WS_OVERLAPPEDWINDOW;
+            _fullScreen = true;
+            Style &= ~WINDOW_STYLE.WS_OVERLAPPEDWINDOW;
+
+            // a window with the Windows frame fits the monitor exactly, one without it needs the bounds this class already uses.
+            var bounds = HasSystemFrame ? monitor.Bounds : GetFullScreenBounds();
+            SetWindowPos(HWND.Null, bounds.left, bounds.top, bounds.Width, bounds.Height, SET_WINDOW_POS_FLAGS.SWP_NOZORDER | SET_WINDOW_POS_FLAGS.SWP_FRAMECHANGED);
+            SetCorner(DWM_WINDOW_CORNER_PREFERENCE.DWMWCP_DONOTROUND);
+            return;
+        }
+
+        _fullScreen = false;
+        Style |= _fullScreenRestoreStyle;
+        DirectNFunctions.SetWindowPlacement(Handle, _fullScreenRestorePlacement);
+        SetWindowPos(
+            HWND.Null,
+            0,
+            0,
+            0,
+            0,
+            SET_WINDOW_POS_FLAGS.SWP_NOMOVE | SET_WINDOW_POS_FLAGS.SWP_NOSIZE | SET_WINDOW_POS_FLAGS.SWP_NOZORDER | SET_WINDOW_POS_FLAGS.SWP_FRAMECHANGED);
+        SetCorner(DWM_WINDOW_CORNER_PREFERENCE.DWMWCP_ROUND);
     }
 
     protected override bool OnFocusChanged(bool setOrKill)
@@ -479,12 +628,7 @@ public abstract partial class WebViewWindow : D3D11SwapChainWindow
               """
             : string.Empty;
 
-        // the entry assembly, not the application's own type, which is AOTrinoApplication itself
-        // for the many apps that never subclass it, and would leave this saying AOTrino twice.
-        var version = typeof(WebViewWindow).Assembly.GetName().Version;
-        var name = Assembly.GetEntryAssembly()?.GetName().Name;
-        var footer = string.IsNullOrEmpty(name) ? $"AOTrino {version}" : $"{name}, AOTrino {version}";
-
+        var footer = GetErrorPageFooter();
         return EmbeddedResource.Load("NavigationError.html")
             .Replace("{title}", Escape(title))
             .Replace("{message}", Escape(message))
@@ -780,6 +924,12 @@ public abstract partial class WebViewWindow : D3D11SwapChainWindow
         if (key == VIRTUAL_KEY.VK_F12)
             return TryOpenDevTools();
 
+        if (AreFullScreenShortcutsEnabled && (key == VIRTUAL_KEY.VK_F11 || (key == VIRTUAL_KEY.VK_RETURN && VIRTUAL_KEY.VK_MENU.IsPressed())))
+        {
+            SetFullScreen(!_fullScreen);
+            return true;
+        }
+
         // a diagnostic, not a feature: F11 forces a full collection, on demand.
         if (key == VIRTUAL_KEY.VK_F11 && ForcesGarbageCollectionOnF11)
         {
@@ -858,6 +1008,13 @@ public abstract partial class WebViewWindow : D3D11SwapChainWindow
     {
         // works only on Windows 11, does nothing on Windows 10, so we don't check error.
         DirectNFunctions.DwmSetWindowAttribute(Handle, (uint)DWMWINDOWATTRIBUTE.DWMWA_WINDOW_CORNER_PREFERENCE, (nint)(&corner), 4);
+    }
+
+    // a dark Windows caption, for a window that has the Windows frame and a dark page. Windows 10 before 20H1 ignores it.
+    public unsafe void SetDarkCaption(bool dark)
+    {
+        BOOL value = dark;
+        DirectNFunctions.DwmSetWindowAttribute(Handle, (uint)DWMWINDOWATTRIBUTE.DWMWA_USE_IMMERSIVE_DARK_MODE, (nint)(&value), (uint)sizeof(BOOL));
     }
 
     // apply a Windows 11 system backdrop material (Mica / Acrylic / Tabbed) behind the window.
@@ -966,9 +1123,13 @@ public abstract partial class WebViewWindow : D3D11SwapChainWindow
                 break;
 
             case MessageDecoder.WM_NCCALCSIZE:
+                if (HasSystemFrame)
+                    return DirectNFunctions.DefWindowProcW(hwnd, msg, wParam, lParam);
+
                 if (wParam.Value.ToUInt32() != 0)
                 {
-                    if (IsZoomed)
+                    // a full screen window that was maximized before is still zoomed, and must not be cut down to the working area.
+                    if (IsZoomed && !_fullScreen)
                     {
                         var monitor = GetMonitor();
                         if (monitor != null)
@@ -990,6 +1151,13 @@ public abstract partial class WebViewWindow : D3D11SwapChainWindow
                 break;
 
             case MessageDecoder.WM_NCHITTEST:
+                if (HasSystemFrame)
+                    return DirectNFunctions.DefWindowProcW(hwnd, msg, wParam, lParam);
+
+                // a full screen window has no edge to resize it by.
+                if (_fullScreen)
+                    return new LRESULT((nint)HT.HTCLIENT);
+
                 var htn = HitTestWithoutWindowsFrame();
                 if (htn.HasValue)
                     return new LRESULT((nint)htn.Value);

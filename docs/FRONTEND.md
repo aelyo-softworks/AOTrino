@@ -230,6 +230,37 @@ browses the real web keeps the browser's page, and `GetNavigationErrorPage`, to 
 of your own. Cancelled navigations are not treated as failures, so `NavigationMode.Local` handing a link to the
 default browser, and a link that turns into a download, both stay silent.
 
+### When a WebView2 process fails
+
+A renderer that crashes leaves the WebView blank, and a browser process that exits leaves a window that can never
+show anything again. `WebViewWindow` now recovers from both, see `OnProcessFailed`:
+* a renderer failure reloads the page. A second failure within `ProcessRecoveryLoopWindow`, 30 seconds, shows a page
+  instead of reloading for ever, `GetProcessFailedPage` words it differently or returns a page of your own.
+* a browser process failure starts a new instance of the application and closes this one, unless the application
+  started less than `ProcessRecoveryLoopWindow` ago. `RestartApplication` is the place to release what the new instance
+  must find free, a single instance lock for instance.
+
+`RecoversFromProcessFailure` turns all of it off, and `ReloadAfterProcessFailure` goes somewhere else than the page
+that was showing.
+
+### A page that draws no caption
+
+An AOTrino window has no Windows frame, the page draws the caption and AOTrino handles the borders. A page that
+draws no caption, a web site hosted as it is, wants the Windows one back: override `HasSystemFrame` to return true
+and create the window with `WINDOW_STYLE.WS_OVERLAPPEDWINDOW`. `SetDarkCaption` makes that caption dark for a dark
+page. The property is read while the window is being created, so the override must be a constant.
+
+### Full screen
+
+`SetFullScreen` covers the monitor with the client area and puts the window back as it was, maximized included.
+Two properties, both off by default, connect it to the user and to the page:
+* `AreFullScreenShortcutsEnabled` makes F11 and Alt+Enter switch it. F11 otherwise keeps its diagnostic role.
+* `FollowsPageFullScreen` makes the window follow a page that enters or leaves full screen through the Fullscreen
+  API, a video or a game. Without it such a page only fills the window.
+
+Full screen has been exercised on a window with the Windows frame, in an HWND host. A frameless window and the
+composition host go through the same code and have not been tried.
+
 ### Editing the front end and pressing F5
 
 Because the front end is embedded at build time, an edit to it only reaches the window through a build of the host.

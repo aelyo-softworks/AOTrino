@@ -61,6 +61,24 @@ namespace AOTrino.Resources {
         }
         
         /// <summary>
+        ///   Looks up a localized string similar to It stopped again right after being reloaded. Close this window, then start the application again..
+        /// </summary>
+        internal static string ProcessFailedMessage {
+            get {
+                return ResourceManager.GetString("ProcessFailedMessage", resourceCulture);
+            }
+        }
+        
+        /// <summary>
+        ///   Looks up a localized string similar to This window stopped working..
+        /// </summary>
+        internal static string ProcessFailedTitle {
+            get {
+                return ResourceManager.GetString("ProcessFailedTitle", resourceCulture);
+            }
+        }
+        
+        /// <summary>
         ///   Looks up a localized string similar to Please install it from &lt;a href=&quot;{0}&quot;&gt;{0}&lt;/a&gt;, then start the application again..
         /// </summary>
         internal static string WebView2Link {
