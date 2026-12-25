@@ -51,9 +51,9 @@
 	</ItemGroup>
 
 	<ItemGroup>
-		<PackageReference Include="Markdig" Version="1.6.0" />
-		<PackageReference Include="ShellN.Extensions" Version="1.2.1" />
-		<PackageReference Include="WicNetCore" Version="1.9.9" />
+		<PackageReference Include="Markdig" Version="1.8.0" />
+		<PackageReference Include="ShellN.Extensions" Version="1.2.2" />
+		<PackageReference Include="WicNetCore" Version="1.10.0" />
 	</ItemGroup>
 
 	<ItemGroup>

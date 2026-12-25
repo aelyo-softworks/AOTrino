@@ -9,6 +9,12 @@ public partial class AOTrinoApplication : CompositionApplication
     private const int _webView2MissingExitCode = 1;
     private const int _unsupportedWindowsExitCode = 2;
 
+    // where the WebView2 runtime installer puts each version, under Program Files, or LocalAppData for a per-user install.
+    private const string _webView2RuntimesFolder = @"Microsoft\EdgeWebView\Application";
+    private const string _webView2ExecutableName = "msedgewebview2.exe";
+    private const string _webView2LibraryFolderName = "EBWebView";
+    private const string _webView2LibraryName = "EmbeddedBrowserWebView.dll";
+
     // AOTrino renders into a Windows.UI.Composition tree pumped by a WindowsDispatcherQueueController (CreateDispatcherQueueController, coremessaging.dll),
     // all Windows 10 and later.
     // On Windows 7/8/8.1 the very first of those calls faults in the base application constructor with "the procedure entry point ...
@@ -48,6 +54,19 @@ public partial class AOTrinoApplication : CompositionApplication
         }
 
         var version = WebView2Utilities.GetAvailableCoreWebView2BrowserVersionString(runtimeFolder);
+
+        // the loader finds no runtime when its registration is missing although the runtime is on disk, as in Windows Sandbox,
+        // see https://github.com/MicrosoftEdge/WebView2Feedback/issues/5697.
+        if (string.IsNullOrWhiteSpace(version) && runtimeFolder == null && FindUnregisteredWebView2Runtime() is { } unregisteredFolder)
+        {
+            version = WebView2Utilities.GetAvailableCoreWebView2BrowserVersionString(unregisteredFolder);
+            if (!string.IsNullOrWhiteSpace(version))
+            {
+                BrowserExecutableFolder = unregisteredFolder;
+                TraceInfo($"WebView2 runtime is not registered, using the one in {unregisteredFolder}, version {version}.");
+            }
+        }
+
         CheckWebView2Runtime(version);
         WebView2Version = version!;
 
@@ -67,6 +86,7 @@ public partial class AOTrinoApplication : CompositionApplication
     // it pins the browser engine so it can't change under the app,
     // at the cost of shipping ~150 MB per architecture and taking on security updates yourself.
     // null (the default) uses evergreen.
+    // the constructor sets it when evergreen is on disk but not registered, as in Windows Sandbox, see FindUnregisteredWebView2Runtime.
     // Prefer the constructor's browserExecutableFolder parameter: a value set here after construction is used by windows,
     // but the startup runtime check has already run against evergreen, so it won't validate the pinned runtime.
     // WebView2 also honours the WEBVIEW2_BROWSER_EXECUTABLE_FOLDER environment variable when this is null.
@@ -141,6 +161,46 @@ public partial class AOTrinoApplication : CompositionApplication
         TraceInfo("WebView2 runtime not found.");
         ShowWebView2DownloadDialog();
         Environment.Exit(_webView2MissingExitCode);
+    }
+
+    // called at startup when the loader finds no runtime, returns the newest runtime folder on disk for this process, or null.
+    // a runtime folder is a version folder holding the WebView2 executable and the library for this process architecture,
+    // Edge's own version folders carry the library but not the executable, so only WebView2 runtime folders qualify.
+    protected virtual string? FindUnregisteredWebView2Runtime()
+    {
+        var architecture = RuntimeInformation.ProcessArchitecture.ToString().ToLowerInvariant();
+        string[] roots =
+        [
+            Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFilesX86), _webView2RuntimesFolder),
+            Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), _webView2RuntimesFolder),
+            Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), _webView2RuntimesFolder),
+        ];
+
+        foreach (var root in roots.Distinct(StringComparer.OrdinalIgnoreCase))
+        {
+            try
+            {
+                if (!Directory.Exists(root))
+                    continue;
+
+                var folder = Directory.EnumerateDirectories(root)
+                    .Select(directory => new { Path = directory, Version = Version.TryParse(Path.GetFileName(directory), out var version) ? version : null })
+                    .Where(candidate => candidate.Version != null
+                        && File.Exists(Path.Combine(candidate.Path, _webView2ExecutableName))
+                        && File.Exists(Path.Combine(candidate.Path, _webView2LibraryFolderName, architecture, _webView2LibraryName)))
+                    .OrderByDescending(candidate => candidate.Version)
+                    .FirstOrDefault()?.Path;
+
+                if (folder != null)
+                    return folder;
+            }
+            catch (Exception ex)
+            {
+                TraceWarning($"WebView2 runtimes in {root} can't be listed: {ex.Message}");
+            }
+        }
+
+        return null;
     }
 
     private void ShowWebView2DownloadDialog()

@@ -33,6 +33,7 @@ app.Run();
 * `WebRoot`, the embedded front end, and `Paths`, where it is unpacked.
 * `WebView2Version` and `AOTrinoVersion`, and the check that closes the process with a download link when the
   WebView2 runtime is missing, rather than failing at the first navigation.
+  A runtime that is on disk but not registered, as in Windows Sandbox, is found and used instead.
 * `Trace`, `TraceInfo`, `TraceWarning` and friends, which is also where the page's own `console.log` arrives.
 * `Current`, the running application.
 
